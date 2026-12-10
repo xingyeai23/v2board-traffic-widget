@@ -6,7 +6,7 @@
 *A native macOS Liquid Glass floating dashboard and WidgetKit desktop widget for V2Board / Xboard panels.*
 
 ![macOS](https://img.shields.io/badge/macOS-26.0%2B-000000?style=flat-square&logo=apple&logoColor=white)
-![Arch](https://img.shields.io/badge/Arch-Apple%20Silicon%20(arm64)-333333?style=flat-square)
+![Arch](https://img.shields.io/badge/Arch-Apple%20Silicon%20%28arm64%29-333333?style=flat-square)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-Liquid%20Glass-007AFF?style=flat-square)
 ![WidgetKit](https://img.shields.io/badge/WidgetKit-Small%20%7C%20Medium%20%7C%20Large-34C759?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)

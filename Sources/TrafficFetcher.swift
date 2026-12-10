@@ -23,12 +23,14 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
     }
 
     var onSyncSuccess: (() -> Void)?
+    var onNeedsInteractiveChallenge: (() -> Void)?
 
     private(set) var webView: WKWebView!
     private var authToken: String?
     private var refreshTimer: Timer?
     private var isFetchingAPI = false
     private var hasAttemptedLogin = false
+    private var hasAutoOpenedChallengeInCycle = false
 
     private var targetURL: URL? {
         let trimmed = panelURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -44,6 +46,7 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
         self.email = UserDefaults.standard.string(forKey: "panel_email") ?? ""
         self.password = UserDefaults.standard.string(forKey: "panel_password") ?? ""
         super.init()
+        loadCachedState()
         setupWebView()
         if panelURL.isEmpty || email.isEmpty || password.isEmpty {
             showSettings = true
@@ -84,6 +87,7 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
         syncState = .loading("正在同步...")
         hasAttemptedLogin = false
         isFetchingAPI = false
+        hasAutoOpenedChallengeInCycle = false
 
         if !shouldReloadPage, let host = targetHost, webView.url?.host == host, authToken != nil {
             fetchTrafficViaJS()
@@ -105,6 +109,8 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func reloadFullPage() {
         authToken = nil
+        hasAutoOpenedChallengeInCycle = false
+        loadCachedState()
         forceReloadForChallenge()
     }
 
@@ -143,6 +149,10 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
                 self.performLoginViaJS()
             } else {
                 self.syncState = .needsChallenge("请打开网页完成验证与登录")
+                if !self.hasAutoOpenedChallengeInCycle {
+                    self.hasAutoOpenedChallengeInCycle = true
+                    self.onNeedsInteractiveChallenge?()
+                }
             }
         }
     }
@@ -269,6 +279,10 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
             if isChallengeBody {
                 isFetchingAPI = false
                 syncState = .needsChallenge("请打开网页完成验证与登录")
+                if !hasAutoOpenedChallengeInCycle {
+                    hasAutoOpenedChallengeInCycle = true
+                    onNeedsInteractiveChallenge?()
+                }
                 return
             }
             if !hasAttemptedLogin {
@@ -317,12 +331,50 @@ final class TrafficFetcher: NSObject, ObservableObject, WKNavigationDelegate, WK
             grouped[dayKey] = acc
         }
 
-        self.dailyItems = grouped.keys.sorted(by: >).compactMap { key in
-            guard let acc = grouped[key], let date = dayKeyFormatter.date(from: key) else { return nil }
-            let rateText = acc.rates.isEmpty ? nil : acc.rates.sorted().joined(separator: ",")
-            return DailyTrafficItem(id: key, dateLabel: labelFormatter.string(from: date), billedBytes: acc.billed, uploadBytes: acc.up, downloadBytes: acc.down, rateText: rateText)
+        var mergedByDay: [String: DailyTrafficItem] = [:]
+        for cached in loadCachedDailyItems() {
+            mergedByDay[cached.id] = cached
         }
+        for key in grouped.keys {
+            guard let acc = grouped[key], let date = dayKeyFormatter.date(from: key) else { continue }
+            let rateText = acc.rates.isEmpty ? nil : acc.rates.sorted().joined(separator: ",")
+            mergedByDay[key] = DailyTrafficItem(id: key, dateLabel: labelFormatter.string(from: date), billedBytes: acc.billed, uploadBytes: acc.up, downloadBytes: acc.down, rateText: rateText)
+        }
+
+        let mergedList = Array(mergedByDay.keys.sorted(by: >).prefix(90)).compactMap { mergedByDay[$0] }
+        self.dailyItems = mergedList
+        saveCachedDailyItems(mergedList)
         publishSnapshotToWidget()
+    }
+
+    private var cacheKey: String {
+        let host = (targetHost ?? "default").lowercased()
+        let user = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "cached_daily_traffic_v1_\(host)_\(user)"
+    }
+
+    private func loadCachedDailyItems() -> [DailyTrafficItem] {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey),
+              let items = try? JSONDecoder().decode([DailyTrafficItem].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    private func saveCachedDailyItems(_ items: [DailyTrafficItem]) {
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        UserDefaults.standard.set(data, forKey: cacheKey)
+    }
+
+    private func loadCachedState() {
+        let cached = loadCachedDailyItems()
+        self.dailyItems = cached
+        if let snap = TrafficSnapshot.load(), !cached.isEmpty {
+            self.subscription = snap.subscription
+        }
+        if !cached.isEmpty {
+            publishSnapshotToWidget()
+        }
     }
 
     private func parseSubscribe(_ sub: [String: Any]) {

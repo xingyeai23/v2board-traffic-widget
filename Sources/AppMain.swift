@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupMainMenu()
         LocalSnapshotServer.shared.start()
         fetcher.onSyncSuccess = { [weak self] in self?.webWindow?.orderOut(nil) }
+        fetcher.onNeedsInteractiveChallenge = { [weak self] in
+            guard let self else { return }
+            let wasHidden = (self.webWindow == nil || self.webWindow?.isVisible == false)
+            self.openWebWindow(reload: wasHidden)
+        }
         setupStatusItem()
         setupWidgetWindow()
     }
@@ -75,18 +80,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.menu = menu
     }
 
+    private var isAdjustingWindowFrame = false
+
     private func setupWidgetWindow() {
         hostingController = NSHostingController(rootView: makeRootView())
         hostingController.sizingOptions = [.preferredContentSize]
 
-        let savedX = UserDefaults.standard.object(forKey: "widget_x") as? CGFloat
-        let savedY = UserDefaults.standard.object(forKey: "widget_y") as? CGFloat
-        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let defaultX = screenFrame.maxX - 390
-        let defaultY = screenFrame.maxY - 520
-
+        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         widgetWindow = KeyableWindow(
-            contentRect: NSRect(x: savedX ?? defaultX, y: savedY ?? defaultY, width: 368, height: 480),
+            contentRect: NSRect(x: screenFrame.maxX - 368, y: screenFrame.maxY - 260, width: 344, height: 220),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -98,16 +100,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         widgetWindow.contentViewController = hostingController
 
         applyWindowLevel()
+        widgetWindow.layoutIfNeeded()
+        restoreOrPlaceWidgetWindow(in: screenFrame)
+
         NSApp.activate(ignoringOtherApps: true)
         widgetWindow.makeKeyAndOrderFront(nil)
 
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: widgetWindow, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let frame = self?.widgetWindow.frame else { return }
+                guard let self, !self.isAdjustingWindowFrame else { return }
+                let frame = self.widgetWindow.frame
                 UserDefaults.standard.set(frame.origin.x, forKey: "widget_x")
-                UserDefaults.standard.set(frame.origin.y, forKey: "widget_y")
+                UserDefaults.standard.set(frame.maxY, forKey: "widget_top")
             }
         }
+
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: widgetWindow, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isAdjustingWindowFrame else { return }
+                let screen = (self.widgetWindow.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                self.restoreOrPlaceWidgetWindow(in: screen)
+            }
+        }
+    }
+
+    private func restoreOrPlaceWidgetWindow(in screenFrame: NSRect) {
+        isAdjustingWindowFrame = true
+        defer { isAdjustingWindowFrame = false }
+
+        let size = widgetWindow.frame.size
+        let defaultX = screenFrame.maxX - size.width - 24
+        let defaultTop = screenFrame.maxY - 24
+
+        let savedX = UserDefaults.standard.object(forKey: "widget_x") as? CGFloat
+        let savedTop = UserDefaults.standard.object(forKey: "widget_top") as? CGFloat
+
+        let targetX = min(max(savedX ?? defaultX, screenFrame.minX + 12), screenFrame.maxX - size.width - 12)
+        let targetTop = min(max(savedTop ?? defaultTop, screenFrame.minY + size.height + 12), screenFrame.maxY - 12)
+        widgetWindow.setFrameOrigin(NSPoint(x: targetX, y: targetTop - size.height))
     }
 
     private func makeRootView() -> LiquidGlassWidgetView {

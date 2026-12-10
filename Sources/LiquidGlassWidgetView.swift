@@ -46,7 +46,6 @@ struct LiquidGlassWidgetView: View {
         .frame(width: 344)
         .background(WindowDragArea())
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
-        .padding(12)
         .fixedSize(horizontal: true, vertical: true)
     }
 
